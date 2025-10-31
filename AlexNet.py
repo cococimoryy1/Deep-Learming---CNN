@@ -93,11 +93,11 @@ def make_tf_dataset(df, labels_encoder, batch_size=32, img_size=(227,227), shuff
 # -----------------------
 # Streamlit UI
 # -----------------------
-st.title("🌿 AlexNet Training & Evaluation (Plant Classification)")
+st.title("🍛 AlexNet Training & Evaluation — Padang Food Classification")
 
 with st.sidebar:
     st.header("⚙️ Konfigurasi")
-    root_dir = st.text_input("Folder dataset (root)", value="./PlantVillage")
+    root_dir = st.text_input("Folder dataset (root)", value="./dataset_padang_food")
     img_h = st.number_input("Input height", value=128)
     img_w = st.number_input("Input width", value=128)
     batch_size = st.number_input("Batch size", value=16)

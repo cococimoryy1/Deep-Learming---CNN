@@ -1,4 +1,3 @@
-# train_alexnet_streamlit.py
 import os
 import time
 from glob import glob
@@ -6,41 +5,42 @@ import math
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelBinarizer, LabelEncoder
+from sklearn.preprocessing import LabelEncoder
 from sklearn.metrics import (
-    accuracy_score, classification_report, confusion_matrix,
-    roc_auc_score, precision_recall_fscore_support
+    accuracy_score, confusion_matrix,
+    roc_auc_score, precision_recall_fscore_support, roc_curve, auc as calc_auc
 )
 import tensorflow as tf
 from tensorflow.keras import layers, models, optimizers
 from tensorflow.keras.preprocessing.image import ImageDataGenerator
 from tensorflow.keras.utils import to_categorical
-
 import streamlit as st
 import matplotlib.pyplot as plt
-import seaborn as sns   # === NEW === (for better CM visualization)
+import seaborn as sns
 
 # -----------------------
 # Helper functions
 # -----------------------
 def build_alexnet(input_shape=(128,128,3), n_classes=10, dropout_rate=0.5):
-    model = models.Sequential()
-    model.add(layers.Conv2D(32, (3,3), activation='relu', input_shape=input_shape))
-    model.add(layers.BatchNormalization())
-    model.add(layers.MaxPooling2D((2,2)))
+    model = models.Sequential([
+        layers.Conv2D(32, (3,3), activation='relu', input_shape=input_shape),
+        layers.BatchNormalization(),
+        layers.MaxPooling2D((2,2)),
 
-    model.add(layers.Conv2D(64, (3,3), activation='relu'))
-    model.add(layers.BatchNormalization())
-    model.add(layers.MaxPooling2D((2,2)))
+        layers.Conv2D(64, (3,3), activation='relu'),
+        layers.BatchNormalization(),
+        layers.MaxPooling2D((2,2)),
 
-    model.add(layers.Conv2D(128, (3,3), activation='relu'))
-    model.add(layers.MaxPooling2D((2,2)))
+        layers.Conv2D(128, (3,3), activation='relu'),
+        layers.MaxPooling2D((2,2)),
 
-    model.add(layers.Flatten())
-    model.add(layers.Dense(512, activation='relu'))
-    model.add(layers.Dropout(dropout_rate))
-    model.add(layers.Dense(n_classes, activation='softmax'))
+        layers.Flatten(),
+        layers.Dense(512, activation='relu'),
+        layers.Dropout(dropout_rate),
+        layers.Dense(n_classes, activation='softmax')
+    ])
     return model
+
 
 def get_file_label_list(root_dir, exts=('jpg','jpeg','png','bmp')):
     filepaths, labels = [], []
@@ -53,41 +53,6 @@ def get_file_label_list(root_dir, exts=('jpg','jpeg','png','bmp')):
                 labels.append(cls)
     df = pd.DataFrame({'filepath': filepaths, 'label': labels})
     return df, classes
-
-def make_tf_dataset(df, labels_encoder, batch_size=32, img_size=(227,227), shuffle=True, augment=False, datagen=None):
-    filepaths = df['filepath'].values
-    labels = labels_encoder.transform(df['label'].values)
-    labels_cat = to_categorical(labels, num_classes=len(labels_encoder.classes_))
-
-    if datagen is not None and augment:
-        df_copy = df.copy()
-        df_copy['label_str'] = df_copy['label']
-        generator = datagen.flow_from_dataframe(
-            df_copy,
-            x_col='filepath',
-            y_col='label_str',
-            target_size=img_size,
-            class_mode='categorical',
-            classes=list(labels_encoder.classes_),
-            batch_size=batch_size,
-            shuffle=shuffle
-        )
-        return generator
-    else:
-        def load_and_preprocess(path, label):
-            img = tf.io.read_file(path)
-            img = tf.image.decode_image(img, channels=3)
-            img.set_shape([None, None, 3])
-            img = tf.image.resize(img, img_size)
-            img = tf.cast(img, tf.float32) / 255.0
-            return img, label
-
-        ds = tf.data.Dataset.from_tensor_slices((filepaths, labels_cat))
-        if shuffle:
-            ds = ds.shuffle(buffer_size=len(filepaths), seed=42)
-        ds = ds.map(load_and_preprocess, num_parallel_calls=tf.data.AUTOTUNE)
-        ds = ds.batch(batch_size).prefetch(tf.data.AUTOTUNE)
-        return ds
 
 
 # -----------------------
@@ -103,22 +68,21 @@ with st.sidebar:
     batch_size = st.number_input("Batch size", value=16)
     epochs = st.number_input("Epochs", value=3)
     lr = st.number_input("Learning rate", value=1e-4, format="%.6f")
-    test_ratio = st.number_input("Test set ratio (of total)", value=0.2)
-    use_image_datagen = st.checkbox("Gunakan ImageDataGenerator (augmentasi)", value=True)
+    test_ratio = st.number_input("Test set ratio", value=0.2)
     start_btn = st.button("🚀 Mulai Training")
 
 if start_btn:
     if not os.path.isdir(root_dir):
-        st.error("❌ Folder dataset tidak ditemukan. Pastikan path benar.")
+        st.error("❌ Folder dataset tidak ditemukan.")
     else:
-        with st.spinner("Mengumpulkan file..."):
+        with st.spinner("📁 Mengumpulkan data..."):
             df, classes = get_file_label_list(root_dir)
         st.write(f"📸 Total gambar: {len(df)} — Kelas: {len(classes)}")
-        st.write("Contoh kelas:", classes[:10])
 
-        val_ratio_of_train = 0.2
+        # Split data
+        val_ratio = 0.2
         trainval_df, test_df = train_test_split(df, test_size=test_ratio, stratify=df['label'], random_state=42)
-        train_df, val_df = train_test_split(trainval_df, test_size=val_ratio_of_train, stratify=trainval_df['label'], random_state=42)
+        train_df, val_df = train_test_split(trainval_df, test_size=val_ratio, stratify=trainval_df['label'], random_state=42)
 
         st.write("📊 Jumlah data:", {"train": len(train_df), "val": len(val_df), "test": len(test_df)})
 
@@ -126,46 +90,52 @@ if start_btn:
         le.fit(df['label'].values)
         n_classes = len(le.classes_)
 
-        if use_image_datagen:
-            train_datagen = ImageDataGenerator(
-                rescale=1./255,
-                horizontal_flip=True,
-                rotation_range=20,
-                shear_range=0.2,
-                zoom_range=0.2,
-                fill_mode='nearest'
-            )
-            test_val_datagen = ImageDataGenerator(rescale=1./255)
-            train_gen = make_tf_dataset(train_df, le, batch_size=int(batch_size), img_size=(img_h,img_w), shuffle=True, augment=True, datagen=train_datagen)
-            val_gen = test_val_datagen.flow_from_dataframe(
-                val_df.assign(label_str=val_df['label']),
-                x_col='filepath', y_col='label_str',
-                target_size=(img_h,img_w),
-                classes=list(le.classes_),
-                batch_size=int(batch_size),
-                class_mode='categorical',
-                shuffle=False
-            )
-            test_gen = test_val_datagen.flow_from_dataframe(
-                test_df.assign(label_str=test_df['label']),
-                x_col='filepath', y_col='label_str',
-                target_size=(img_h,img_w),
-                classes=list(le.classes_),
-                batch_size=int(batch_size),
-                class_mode='categorical',
-                shuffle=False
-            )
-        else:
-            train_ds = make_tf_dataset(train_df, le, batch_size=int(batch_size), img_size=(img_h,img_w))
-            val_ds = make_tf_dataset(val_df, le, batch_size=int(batch_size), img_size=(img_h,img_w))
-            test_ds = make_tf_dataset(test_df, le, batch_size=int(batch_size), img_size=(img_h,img_w))
+        # Data augmentation
+        train_datagen = ImageDataGenerator(
+            rescale=1./255,
+            horizontal_flip=True,
+            rotation_range=20,
+            shear_range=0.2,
+            zoom_range=0.2,
+            fill_mode='nearest'
+        )
+        test_val_datagen = ImageDataGenerator(rescale=1./255)
 
-        # === Build & Train ===
+        train_gen = train_datagen.flow_from_dataframe(
+            train_df.assign(label_str=train_df['label']),
+            x_col='filepath', y_col='label_str',
+            target_size=(img_h,img_w),
+            classes=list(le.classes_),
+            batch_size=int(batch_size),
+            class_mode='categorical',
+            shuffle=True
+        )
+        val_gen = test_val_datagen.flow_from_dataframe(
+            val_df.assign(label_str=val_df['label']),
+            x_col='filepath', y_col='label_str',
+            target_size=(img_h,img_w),
+            classes=list(le.classes_),
+            batch_size=int(batch_size),
+            class_mode='categorical',
+            shuffle=False
+        )
+        test_gen = test_val_datagen.flow_from_dataframe(
+            test_df.assign(label_str=test_df['label']),
+            x_col='filepath', y_col='label_str',
+            target_size=(img_h,img_w),
+            classes=list(le.classes_),
+            batch_size=int(batch_size),
+            class_mode='categorical',
+            shuffle=False
+        )
+
+        # === Build model ===
         st.info("Membangun model AlexNet...")
         model = build_alexnet(input_shape=(img_h,img_w,3), n_classes=n_classes)
         model.compile(optimizer=optimizers.Adam(learning_rate=lr), loss='categorical_crossentropy', metrics=['accuracy'])
         st.text(model.summary())
 
+        # === Train model ===
         os.makedirs("checkpoints", exist_ok=True)
         callbacks = [
             tf.keras.callbacks.ModelCheckpoint("checkpoints/alexnet_best.keras", monitor='val_accuracy', save_best_only=True, verbose=1),
@@ -174,14 +144,11 @@ if start_btn:
 
         st.write("🚧 Training dimulai...")
         start = time.time()
-        if use_image_datagen:
-            history = model.fit(train_gen, validation_data=val_gen, epochs=int(epochs), callbacks=callbacks)
-        else:
-            history = model.fit(train_ds, validation_data=val_ds, epochs=int(epochs), callbacks=callbacks)
+        history = model.fit(train_gen, validation_data=val_gen, epochs=int(epochs), callbacks=callbacks)
         dur_train = time.time() - start
         st.success(f"✅ Training selesai dalam {dur_train:.1f} detik.")
 
-        # === NEW: Plot Accuracy & Loss ===
+        # === Grafik Training ===
         st.subheader("📈 Grafik Training")
         fig1, ax1 = plt.subplots(1, 2, figsize=(12, 4))
         ax1[0].plot(history.history['accuracy'], label='Train Acc')
@@ -197,44 +164,58 @@ if start_btn:
         ax1[1].grid(True)
         st.pyplot(fig1)
 
-        # === Evaluate ===
+        # === Evaluasi ===
         st.subheader("🔍 Evaluasi pada Test Set")
         start_test = time.time()
-
-        if use_image_datagen:
-            preds_prob = model.predict(test_gen)
-            y_true = test_gen.classes
-        else:
-            preds_prob = model.predict(test_ds)
-            y_true = le.transform(test_df['label'].values)
-
+        preds_prob = model.predict(test_gen)
+        y_true = test_gen.classes
         dur_test = time.time() - start_test
 
-        # Ubah hasil prediksi ke indeks kelas
         y_pred = np.argmax(preds_prob, axis=1)
+        acc = accuracy_score(y_true, y_pred)
+        prec, rec, f1, _ = precision_recall_fscore_support(y_true, y_pred, average='macro', zero_division=0)
 
-        # ✅ Pastikan y_true dan y_pred dalam bentuk array 1D
+        # === ROC-AUC ===
+        try:
+            y_true_bin = to_categorical(y_true, num_classes=n_classes)
+            auc_macro = roc_auc_score(y_true_bin, preds_prob, average='macro', multi_class='ovr')
+        except Exception as e:
+            auc_macro = None
+            st.warning(f"ROC-AUC tidak dapat dihitung: {e}")
+
+        # === ROC Curve per kelas ===
+        if auc_macro is not None:
+            st.subheader("📉 ROC Curve per Kelas")
+            fig_roc, ax_roc = plt.subplots(figsize=(8,6))
+            for i, label in enumerate(le.classes_):
+                fpr, tpr, _ = roc_curve(y_true_bin[:, i], preds_prob[:, i])
+                roc_auc = calc_auc(fpr, tpr)
+                ax_roc.plot(fpr, tpr, lw=2, label=f"{label} (AUC = {roc_auc:.2f})")
+            ax_roc.plot([0,1],[0,1],'--',color='gray')
+            ax_roc.set_xlabel("False Positive Rate")
+            ax_roc.set_ylabel("True Positive Rate")
+            ax_roc.set_title("ROC Curve per Kelas")
+            ax_roc.legend(loc="lower right")
+            st.pyplot(fig_roc)
+
+        # === Akurasi per kelas ===
+        st.subheader("📋 Akurasi per Kelas")
         y_true = np.array(y_true).ravel()
         y_pred = np.array(y_pred).ravel()
 
-        # Hitung metrik utama
-        acc = accuracy_score(y_true, y_pred)
-        prec, rec, f1, _ = precision_recall_fscore_support(
-            y_true, y_pred, average='macro', zero_division=0
-        )
-
-
-        # === NEW: Tabel Akurasi per Kelas ===
-        st.subheader("📋 Akurasi per Kelas")
         per_class_acc = {}
         for i, label in enumerate(le.classes_):
-            idx = np.where(y_true == i)[0]
-            if len(idx) > 0:
-                per_class_acc[label] = np.mean(y_pred[idx] == y_true[idx])
+            mask = (y_true == i)
+            if np.any(mask):  # hanya hitung kalau kelas itu ada di data uji
+                per_class_acc[label] = np.mean(y_pred[mask] == y_true[mask])
+            else:
+                per_class_acc[label] = np.nan  # kelas tidak muncul di test set
+
+        # Tampilkan tabel akurasi
         df_acc = pd.DataFrame(list(per_class_acc.items()), columns=["Kelas", "Akurasi"])
         st.dataframe(df_acc.style.format({"Akurasi": "{:.2%}"}))
 
-        # === NEW: Confusion Matrix dengan seaborn heatmap ===
+        # === Confusion Matrix ===
         st.subheader("🧩 Confusion Matrix")
         cm = confusion_matrix(y_true, y_pred)
         fig_cm, ax_cm = plt.subplots(figsize=(8,6))
@@ -244,11 +225,28 @@ if start_btn:
         ax_cm.set_title("Confusion Matrix (AlexNet)")
         st.pyplot(fig_cm)
 
-        # === Ringkasan ===
-        st.subheader("📊 Ringkasan Hasil")
-        st.write(f"**Akurasi:** {acc:.4f}")
-        st.write(f"**Precision (macro):** {prec:.4f}")
-        st.write(f"**Recall (macro):** {rec:.4f}")
-        st.write(f"**F1-score (macro):** {f1:.4f}")
-        st.write(f"⏱️ Waktu: Training {dur_train:.1f}s, Testing {dur_test:.1f}s")
+        # === Tabel Ringkasan ===
+        st.subheader("📊 Ringkasan Hasil Evaluasi")
+        # Hitung total waktu training + testing
+        total_time = dur_train + dur_test
+        # Tampilkan juga sebagai teks ringkas
+        st.write(f"⏱️ **Waktu Training:** {dur_train:.2f} detik")
+        st.write(f"⏱️ **Waktu Testing:** {dur_test:.2f} detik")
+        st.write(f"🕒 **Total Waktu (Training + Testing):** {total_time:.2f} detik")
+        st.write("---")
+        # Buat tabel metrik lengkap
+        summary_data = {
+            "Metrik": [
+                "Akurasi","Precision (Macro)","Recall (Macro)","F1-Score (Macro)","ROC-AUC (Macro)","Waktu Training (s)",
+                "Waktu Testing (s)","Total Waktu (s)"
+            ],
+            "Nilai": [
+                f"{acc:.4f}", f"{prec:.4f}",f"{rec:.4f}", f"{f1:.4f}", f"{auc_macro:.4f}" if auc_macro is not None else "-",
+                f"{dur_train:.1f}",
+                f"{dur_test:.1f}",
+                f"{total_time:.1f}"
+            ]
+        }
+        df_summary = pd.DataFrame(summary_data)
+        st.table(df_summary)
         st.balloons()
